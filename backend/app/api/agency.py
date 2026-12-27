@@ -1,6 +1,8 @@
 """Agency endpoints with consistent client ownership for records and analytics."""
 import logging
 from datetime import timedelta
+from contextlib import contextmanager
+from threading import Lock
 from time import perf_counter
 from typing import List
 
@@ -8,9 +10,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import desc, func
 from sqlalchemy.orm import Session
 
-from backend.app.agents.llm_provider import LLMProviderError
+from backend.app.agents.llm_provider import LLMProviderError, workflow_provider_status
 from backend.app.agents.workflow import SupervisorAgent, WorkflowConfigurationError
 from backend.app.core.dependencies import get_current_user
+from backend.app.core.config import settings
+from backend.app.core.rate_limit import SlidingWindowLimiter
 from backend.app.core.time import utc_now_db
 from backend.app.db.session import get_db
 from backend.app.models.models import AgentExecutionLog, ApprovalRequest, Client, Project, Strategy, User
@@ -22,6 +26,33 @@ from backend.app.schemas.schemas import (
 
 router = APIRouter(prefix="/agency", tags=["agency"])
 logger = logging.getLogger(__name__)
+workflow_limiter = SlidingWindowLimiter()
+# One live workflow at a time per API process avoids concurrent calls competing
+# for local model memory. A durable/distributed queue is Phase 4.
+_live_workflow_lock = Lock()
+
+
+@contextmanager
+def live_workflow_slot(user_id: int):
+    if settings.WORKFLOW_AI_MODE != "live":
+        yield
+        return
+    if not _live_workflow_lock.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Another live workflow is running. Try again shortly.",
+                            headers={"Retry-After": "10"})
+    try:
+        for key, limit in (
+            (("live_workflow_user", str(user_id)), settings.WORKFLOW_LIVE_USER_LIMIT_PER_MINUTE),
+            (("live_workflow_global", "all"), settings.WORKFLOW_LIVE_GLOBAL_LIMIT_PER_MINUTE),
+        ):
+            retry = workflow_limiter.check(key, limit, 60)
+            if retry is not None:
+                raise HTTPException(status_code=429, detail="Live workflow limit reached. Try again later.",
+                                    headers={"Retry-After": str(retry)})
+        yield
+    finally:
+        _live_workflow_lock.release()
+
 
 
 def is_admin(user: User) -> bool:
@@ -91,6 +122,11 @@ def run_workflow(
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
 
+    with live_workflow_slot(current_user.id):
+        return execute_owned_workflow(payload, client, db)
+
+
+def execute_owned_workflow(payload: WorkflowTrigger, client: Client, db: Session):
     client_id, business_name = client.id, client.business_name
     client_info = {
         "business_name": business_name,
@@ -102,6 +138,10 @@ def run_workflow(
         "brand_voice": client.brand_voice,
         "marketing_goals": client.marketing_goals,
     }
+
+    if payload.confirmed_campaign_lines:
+        # Campaign-specific copy, never written back to the client's profile.
+        client_info["confirmed_campaign_lines"] = payload.confirmed_campaign_lines
 
     # Commit a durable running record before the (synchronous) provider calls.
     log = AgentExecutionLog(
@@ -125,15 +165,34 @@ def run_workflow(
         failed_log = db.get(AgentExecutionLog, log_id)
         failed_log.status = "failed"
         failed_log.execution_time_ms = elapsed_ms
-        failed_log.run_mode = supervisor.ai_mode if supervisor else None
+        failed_log.run_mode = supervisor.ai_mode if supervisor else settings.WORKFLOW_AI_MODE
+        failure_code = exc.code if isinstance(exc, LLMProviderError) else (
+            "configuration" if isinstance(exc, WorkflowConfigurationError) else "workflow_error")
+        failed_log.output = {"status": "failed", "error_code": failure_code}
+        if supervisor and hasattr(supervisor, "trace"):
+            failed_log.output = {**failed_log.output, **supervisor.trace()}
         if supervisor and supervisor.ai_mode == "mock":
             failed_log.token_usage, failed_log.estimated_cost = 0, 0.0
         elif supervisor and supervisor.provider:
             failed_log.token_usage = supervisor.provider.reported_token_usage
+            failed_log.estimated_cost = getattr(supervisor.provider, "estimated_cost", None)
         db.commit()
         logger.error("Workflow failed: %s", type(exc).__name__)
         if isinstance(exc, (LLMProviderError, WorkflowConfigurationError)):
-            raise HTTPException(status_code=503, detail="Workflow is temporarily unavailable") from exc
+            messages = {
+                "configuration": "AI provider configuration is incomplete",
+                "authentication": "AI provider credentials were rejected",
+                "permission": "AI provider refused access",
+                "rate_limited": "AI provider rate limit reached",
+                "unavailable": "AI provider is unavailable",
+                "connection_failed": "Unable to connect to the AI provider",
+                "timeout": "AI provider timed out; check history before retrying",
+                "model_or_endpoint": "Configured AI model or endpoint was not found",
+                "context_too_large": "Client/campaign context exceeds the configured size limit",
+                "invalid_agent_output": "AI agent returned invalid structured output",
+                "incomplete_response": "AI provider returned an incomplete response",
+            }
+            raise HTTPException(status_code=503, detail=f"{messages.get(failure_code, 'Workflow is temporarily unavailable')} (run #{log_id})") from exc
         raise HTTPException(status_code=500, detail="Workflow execution failed") from exc
 
     elapsed_ms = (perf_counter() - start) * 1000
@@ -153,7 +212,7 @@ def run_workflow(
     )
     approval = ApprovalRequest(
         action_type="Publish Deliverables" if qa_passed else "Review Draft",
-        title=f"Campaign Content Review for {business_name}",
+        title=f"Campaign Content Review for {business_name} · Run #{log_id}",
         payload=res["content_data"],
         qa_passed=qa_passed,
         status="pending",
@@ -412,5 +471,4 @@ def get_workflow_run(run_id: int, db: Session = Depends(get_db), current_user: U
 
 @router.get("/workflow/config")
 def get_workflow_config(current_user: User = Depends(get_current_user)):
-    from backend.app.core.config import settings
-    return {"mode": settings.WORKFLOW_AI_MODE}
+    return workflow_provider_status()

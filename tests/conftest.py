@@ -16,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.app.core.rate_limit import auth_limiter
+from backend.app.api.agency import workflow_limiter
 from backend.app.db.session import Base, get_db
 from backend.app.main import app
 
@@ -36,10 +37,12 @@ def test_env():
 
     app.dependency_overrides[get_db] = override
     auth_limiter.clear()
+    workflow_limiter.clear()
     try:
         with TestClient(app) as client:
             yield client, Session
     finally:
         app.dependency_overrides.clear()
         auth_limiter.clear()
+        workflow_limiter.clear()
         engine.dispose()

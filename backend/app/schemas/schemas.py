@@ -73,9 +73,11 @@ class ClientResponse(ClientBase):
     model_config = ConfigDict(from_attributes=True)
 
 class WorkflowTrigger(BaseModel):
-    client_id: int
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    client_id: int = Field(gt=0)
     service_requested: str = Field(min_length=1, max_length=256)
     target_topic: Optional[str] = Field(default="", max_length=2000)
+    confirmed_campaign_lines: str = Field(default="", max_length=2000)
 
 
 class AnalyticsSummary(BaseModel):

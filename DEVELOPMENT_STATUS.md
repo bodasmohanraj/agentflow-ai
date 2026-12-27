@@ -31,3 +31,11 @@ See [Phase 1 guide](docs/PHASE1_SECURITY.md) for migration and test commands.
 - No new migration; Phase 1 ownership and live-QA restrictions preserved.
 - Client deletion and automated publishing are intentionally deferred.
 - See [Phase 2 workspace](docs/PHASE2_WORKSPACE.md) for verification and remaining work.
+
+## Phase 3 — Configurable live AI workflows
+
+- Server-selected Ollama, Groq, existing FreeLLMAPI and generic OpenAI-compatible adapters.
+- Explicit bounded fallback; validated agent JSON; per-stage execution and provider usage; optional configured USD cost estimates; failure records with safe error codes.
+- Model QA uses original client/campaign context. No independent market research/fact-checking or automated publication.
+- Single-process live concurrency/rate guards. Mock remains available for safe local verification.
+- No new database migration. See [Phase 3 live AI](docs/PHASE3_LIVE_AI.md) for setup, usage and limitations.
