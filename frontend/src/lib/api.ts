@@ -38,7 +38,7 @@ export async function login(email: string, password: string) {
   const data = await response.json()
 
   if (!response.ok) {
-    throw new Error(data.detail || 'Login failed')
+    throw new Error(typeof data.detail === 'string' ? data.detail : 'Login failed')
   }
 
   saveToken(data.access_token)
@@ -68,15 +68,22 @@ export async function apiFetch<T>(
     headers,
   })
 
-  if (response.status === 401) {
+  if (response.status === 401 && path !== '/auth/change-password') {
     logout()
     throw new Error('Session expired. Please log in again.')
   }
 
   if (!response.ok) {
-    throw new Error(await response.text())
+    const body = await response.json().catch(() => null)
+    const detail = body?.detail
+    throw new Error(typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map((item: {loc?: string[]; msg?: string}) => [item.loc?.slice(1).join('.'), item.msg].filter(Boolean).join(': ')).join('; ') : `Request failed (${response.status})`)
   }
 
+  if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
 }
 
+
+export function write<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', data?: unknown) {
+  return apiFetch<T>(path, {method, body: data === undefined ? undefined : JSON.stringify(data)})
+}

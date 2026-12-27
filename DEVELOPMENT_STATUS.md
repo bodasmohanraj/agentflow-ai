@@ -23,3 +23,11 @@
 - Frontend lint migration, modern Docker configuration and deployment verification.
 
 See [Phase 1 guide](docs/PHASE1_SECURITY.md) for migration and test commands.
+
+## Phase 2 — Agency workspace
+
+- Responsive app shell with overview, clients, projects, workflows, strategies, approvals, analytics and account settings; light/dark themes.
+- Scoped client creation/editing, project and strategy CRUD, paginated execution history, live/mock indicator, approval review and real analytics.
+- No new migration; Phase 1 ownership and live-QA restrictions preserved.
+- Client deletion and automated publishing are intentionally deferred.
+- See [Phase 2 workspace](docs/PHASE2_WORKSPACE.md) for verification and remaining work.

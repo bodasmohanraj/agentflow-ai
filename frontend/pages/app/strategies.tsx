@@ -1,0 +1,5 @@
+import {Workspace} from '../../src/components/Workspace'
+import Records from '../../src/components/Records'
+export default function Page(){return <Workspace title="Strategies"><Records title="Strategies" singular="Strategy" path="/agency/strategies" description="Create and maintain your client strategy documents." nameKey="title" secondaryKey="executive_summary" needsClient allowDelete fields={[
+ {key:'title',label:'Strategy title',required:true},{key:'executive_summary',label:'Executive summary',long:true},{key:'business_analysis',label:'Business analysis',long:true},{key:'target_audience_personas',label:'Audience personas',long:true},{key:'competitor_positioning',label:'Competitor positioning',long:true},{key:'brand_positioning',label:'Brand positioning',long:true},{key:'marketing_objectives',label:'Marketing objectives',long:true},{key:'recommended_channels',label:'Recommended channels',long:true},{key:'content_pillars',label:'Content pillars',long:true},{key:'campaign_ideas',label:'Campaign ideas',long:true},{key:'thirty_day_action_plan',label:'30-day action plan',long:true}
+]}/></Workspace>}

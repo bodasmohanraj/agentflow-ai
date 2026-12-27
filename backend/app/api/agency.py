@@ -15,7 +15,9 @@ from backend.app.core.time import utc_now_db
 from backend.app.db.session import get_db
 from backend.app.models.models import AgentExecutionLog, ApprovalRequest, Client, Project, Strategy, User
 from backend.app.schemas.schemas import (
-    AnalyticsSummary, ClientCreate, ClientResponse, KPIDashboard, StrategySummary, WorkflowTrigger,
+    AnalyticsSummary, ClientCreate, ClientResponse, ClientUpdate, KPIDashboard, StrategySummary, WorkflowTrigger,
+    ProjectCreate, ProjectUpdate, ProjectResponse, StrategyCreate, StrategyUpdate, StrategyResponse,
+    ExecutionSummary, ExecutionDetail, ApprovalResponse,
 )
 
 router = APIRouter(prefix="/agency", tags=["agency"])
@@ -58,7 +60,7 @@ def get_clients(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return get_owned_client_query(db, current_user).all()
+    return get_owned_client_query(db, current_user).order_by(Client.id.desc()).all()
 
 
 @router.get("/dashboard/stats")
@@ -169,12 +171,12 @@ def run_workflow(
     }
 
 
-@router.get("/approvals")
+@router.get("/approvals", response_model=List[ApprovalResponse])
 def get_approvals(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return scoped_records(db, ApprovalRequest, current_user).all()
+    return scoped_records(db, ApprovalRequest, current_user).order_by(ApprovalRequest.id.desc()).all()
 
 
 @router.post("/approvals/{approval_id}/action")
@@ -291,3 +293,124 @@ def get_analytics_strategies(
          "created_at": row.created_at.isoformat() if row.created_at else None}
         for row in rows
     ]
+
+
+def require_client(db: Session, user: User, client_id: int):
+    client = get_owned_client_query(db, user).filter(Client.id == client_id).first()
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return client
+
+
+def require_record(db: Session, user: User, model, record_id: int):
+    record = scoped_records(db, model, user).filter(model.id == record_id).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Record not found")
+    return record
+
+
+def save_changes(db: Session, record, payload):
+    for name, value in payload.model_dump(exclude_unset=True).items():
+        setattr(record, name, value)
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+@router.get("/clients/{client_id}", response_model=ClientResponse)
+def get_client(client_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return require_client(db, current_user, client_id)
+
+
+@router.patch("/clients/{client_id}", response_model=ClientResponse)
+def update_client(client_id: int, payload: ClientUpdate, db: Session = Depends(get_db),
+                  current_user: User = Depends(get_current_user)):
+    return save_changes(db, require_client(db, current_user, client_id), payload)
+
+
+# Client deletion is intentionally deferred until foreign keys and archival are
+# available for all dependent record types. Existing history must not be orphaned.
+
+
+@router.get("/projects", response_model=List[ProjectResponse])
+def get_projects(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return scoped_records(db, Project, current_user).order_by(Project.id.desc()).all()
+
+
+@router.post("/projects", response_model=ProjectResponse, status_code=201)
+def create_project(payload: ProjectCreate, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    require_client(db, current_user, payload.client_id)
+    project = Project(**payload.model_dump())
+    db.add(project)
+    db.commit()
+    db.refresh(project)
+    return project
+
+
+@router.get("/projects/{project_id}", response_model=ProjectResponse)
+def get_project(project_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return require_record(db, current_user, Project, project_id)
+
+
+@router.patch("/projects/{project_id}", response_model=ProjectResponse)
+def update_project(project_id: int, payload: ProjectUpdate, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    return save_changes(db, require_record(db, current_user, Project, project_id), payload)
+
+
+@router.delete("/projects/{project_id}", status_code=204)
+def delete_project(project_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    db.delete(require_record(db, current_user, Project, project_id))
+    db.commit()
+
+
+@router.get("/strategies", response_model=List[StrategyResponse])
+def get_strategies(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return scoped_records(db, Strategy, current_user).order_by(Strategy.id.desc()).all()
+
+
+@router.post("/strategies", response_model=StrategyResponse, status_code=201)
+def create_strategy(payload: StrategyCreate, db: Session = Depends(get_db),
+                    current_user: User = Depends(get_current_user)):
+    require_client(db, current_user, payload.client_id)
+    strategy = Strategy(**payload.model_dump())
+    db.add(strategy)
+    db.commit()
+    db.refresh(strategy)
+    return strategy
+
+
+@router.get("/strategies/{strategy_id}", response_model=StrategyResponse)
+def get_strategy(strategy_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return require_record(db, current_user, Strategy, strategy_id)
+
+
+@router.patch("/strategies/{strategy_id}", response_model=StrategyResponse)
+def update_strategy(strategy_id: int, payload: StrategyUpdate, db: Session = Depends(get_db),
+                    current_user: User = Depends(get_current_user)):
+    return save_changes(db, require_record(db, current_user, Strategy, strategy_id), payload)
+
+
+@router.delete("/strategies/{strategy_id}", status_code=204)
+def delete_strategy(strategy_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    db.delete(require_record(db, current_user, Strategy, strategy_id))
+    db.commit()
+
+
+@router.get("/workflow/runs", response_model=List[ExecutionSummary])
+def get_workflow_runs(db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+                      limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+    return (scoped_records(db, AgentExecutionLog, current_user)
+            .order_by(AgentExecutionLog.id.desc()).offset(offset).limit(limit).all())
+
+
+@router.get("/workflow/runs/{run_id}", response_model=ExecutionDetail)
+def get_workflow_run(run_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return require_record(db, current_user, AgentExecutionLog, run_id)
+
+
+@router.get("/workflow/config")
+def get_workflow_config(current_user: User = Depends(get_current_user)):
+    from backend.app.core.config import settings
+    return {"mode": settings.WORKFLOW_AI_MODE}

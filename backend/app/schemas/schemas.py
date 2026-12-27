@@ -1,7 +1,7 @@
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from email_validator import EmailNotValidError, validate_email
 from backend.app.core.config import settings
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime
 
 class UserBase(BaseModel):
@@ -55,7 +55,15 @@ class ClientBase(BaseModel):
     social_media_links: Optional[Dict[str, str]] = None
 
 class ClientCreate(ClientBase):
-    pass
+    model_config = ConfigDict(extra="forbid")
+    business_name: str = Field(min_length=1, max_length=256)
+
+    @field_validator("business_name")
+    @classmethod
+    def valid_name(cls, value):
+        if not value.strip():
+            raise ValueError("Business name is required")
+        return value.strip()
 
 class ClientResponse(ClientBase):
     id: int
@@ -97,3 +105,131 @@ class StrategySummary(BaseModel):
     title: str
     client_name: str
     created_at: Optional[str] = None
+
+
+class ClientUpdate(ClientBase):
+    model_config = ConfigDict(extra="forbid")
+    business_name: Optional[str] = Field(default=None, min_length=1, max_length=256)
+
+    @field_validator("business_name")
+    @classmethod
+    def valid_name(cls, value):
+        if not value or not value.strip():
+            raise ValueError("Business name is required")
+        return value.strip()
+
+
+class ProjectCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: int = Field(gt=0)
+    name: str = Field(min_length=1, max_length=256)
+    description: Optional[str] = Field(default=None, max_length=20000)
+    status: Literal["active", "completed", "planned", "paused"] = "active"
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value):
+        if not value or not value.strip():
+            raise ValueError("Project name is required")
+        return value.strip()
+
+
+class ProjectUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Optional[str] = Field(default=None, min_length=1, max_length=256)
+    description: Optional[str] = Field(default=None, max_length=20000)
+    status: Optional[Literal["active", "completed", "planned", "paused"]] = None
+
+    @field_validator("name", "status")
+    @classmethod
+    def nonempty(cls, value):
+        if not value or not value.strip():
+            raise ValueError("Value is required")
+        return value.strip()
+
+
+class ProjectResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    client_id: int
+    name: str
+    description: Optional[str]
+    status: Optional[str]
+    created_at: Optional[datetime]
+
+
+class StrategyFields(BaseModel):
+    executive_summary: Optional[str] = Field(default=None, max_length=20000)
+    business_analysis: Optional[str] = Field(default=None, max_length=20000)
+    target_audience_personas: Optional[str] = Field(default=None, max_length=20000)
+    competitor_positioning: Optional[str] = Field(default=None, max_length=20000)
+    brand_positioning: Optional[str] = Field(default=None, max_length=20000)
+    marketing_objectives: Optional[str] = Field(default=None, max_length=20000)
+    recommended_channels: Optional[str] = Field(default=None, max_length=20000)
+    content_pillars: Optional[str] = Field(default=None, max_length=20000)
+    campaign_ideas: Optional[str] = Field(default=None, max_length=20000)
+    kpis_and_metrics: Optional[Dict[str, Any]] = None
+    thirty_day_action_plan: Optional[str] = Field(default=None, max_length=20000)
+
+
+class StrategyCreate(StrategyFields):
+    model_config = ConfigDict(extra="forbid")
+    client_id: int = Field(gt=0)
+    title: str = Field(min_length=1, max_length=256)
+
+    @field_validator("title")
+    @classmethod
+    def valid_title(cls, value):
+        if not value or not value.strip():
+            raise ValueError("Strategy title is required")
+        return value.strip()
+
+
+class StrategyUpdate(StrategyFields):
+    model_config = ConfigDict(extra="forbid")
+    title: Optional[str] = Field(default=None, min_length=1, max_length=256)
+
+    @field_validator("title")
+    @classmethod
+    def valid_title(cls, value):
+        if not value or not value.strip():
+            raise ValueError("Strategy title is required")
+        return value.strip()
+
+
+class StrategyResponse(StrategyFields):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    client_id: int
+    title: str
+    created_at: Optional[datetime]
+
+
+class ExecutionSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    client_id: Optional[int]
+    agent_name: str
+    task: str
+    status: str
+    run_mode: Optional[str]
+    execution_time_ms: Optional[float]
+    token_usage: Optional[int]
+    estimated_cost: Optional[float]
+    created_at: Optional[datetime]
+
+
+class ExecutionDetail(ExecutionSummary):
+    output: Optional[Dict[str, Any]]
+
+
+class ApprovalResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    client_id: Optional[int]
+    action_type: str
+    title: str
+    payload: Dict[str, Any]
+    qa_passed: bool
+    status: Optional[str]
+    created_at: Optional[datetime]

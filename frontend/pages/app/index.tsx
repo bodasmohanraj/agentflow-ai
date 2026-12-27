@@ -1,122 +1,26 @@
-
-import { useEffect, useState } from 'react'
-import { useRouter } from 'next/router'
-import { apiFetch, getToken, logout } from '../../src/lib/api'
-
-interface DashboardStats {
-  total_clients: number
-  active_projects: number
-  completed_projects: number
-  pending_approvals: number
-  running_agents: number
-  completed_tasks: number
-}
-
-export default function DashboardPage() {
-  const router = useRouter()
-
-  const [stats, setStats] = useState<DashboardStats | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    let cancelled = false
-
-    async function loadDashboard() {
-      if (!getToken()) {
-        router.replace('/login')
-        return
-      }
-
-      try {
-        const data = await apiFetch<DashboardStats>(
-          '/agency/dashboard/stats'
-        )
-
-        if (!cancelled) {
-          setStats(data)
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof Error ? err.message : 'Unable to load dashboard'
-          )
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false)
-        }
-      }
-    }
-
-    loadDashboard()
-
-    return () => {
-      cancelled = true
-    }
-  }, [router])
-
-  const cards = stats
-    ? [
-        { label: 'Total Clients', value: stats.total_clients },
-        { label: 'Active Projects', value: stats.active_projects },
-        { label: 'Completed Projects', value: stats.completed_projects },
-        { label: 'Pending Approvals', value: stats.pending_approvals },
-        { label: 'Running Agents', value: stats.running_agents },
-        { label: 'Completed Tasks', value: stats.completed_tasks },
-      ]
-    : []
-
-  if (loading) {
-    return <div className="p-8">Loading your dashboard...</div>
-  }
-
-  if (error) {
-    return (
-      <div className="min-h-screen bg-gray-50 p-8">
-        <p className="mb-4 text-red-600">{error}</p>
-        <button
-          onClick={logout}
-          className="rounded bg-blue-600 px-4 py-2 text-white"
-        >
-          Return to Login
-        </button>
-      </div>
-    )
-  }
-
-  return (
-    <div className="min-h-screen bg-gray-50 p-8">
-      <div className="mx-auto max-w-7xl">
-        <div className="mb-8 flex items-center justify-between">
-          <h1 className="text-3xl font-bold">Agency Dashboard</h1>
-
-          <button
-            onClick={logout}
-            className="rounded-md bg-red-600 px-4 py-2 text-white hover:bg-red-700"
-          >
-            Logout
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-          {cards.map((card) => (
-            <div
-              key={card.label}
-              className="rounded-lg bg-white p-6 shadow"
-            >
-              <h3 className="text-sm font-medium text-gray-500">
-                {card.label}
-              </h3>
-
-              <p className="mt-2 text-2xl font-bold">
-                {card.value}
-              </p>
-            </div>
-          ))}
-        </div>
-      </div>
+import Link from 'next/link'
+import {Workspace,Heading,ResourceState,Empty,Status,dateLabel} from '../../src/components/Workspace'
+import {useResource} from '../../src/lib/useResource'
+import type {Stats,Run} from '../../src/lib/types'
+const cards: {key:keyof Stats;label:string;href:string;symbol:string}[] = [
+ {key:'total_clients',label:'Total clients',href:'/app/clients',symbol:'◎'},
+ {key:'active_projects',label:'Active projects',href:'/app/projects',symbol:'▤'},
+ {key:'pending_approvals',label:'Pending approvals',href:'/app/approvals',symbol:'✓'},
+ {key:'completed_projects',label:'Completed projects',href:'/app/projects',symbol:'▣'},
+ {key:'running_agents',label:'Running workflows',href:'/app/workflows',symbol:'⌘'},
+ {key:'completed_tasks',label:'Completed workflows',href:'/app/workflows',symbol:'↗'},
+]
+function Overview(){
+  const stats=useResource<Stats>('/agency/dashboard/stats')
+  const runs=useResource<Run[]>('/agency/workflow/runs?limit=5')
+  return <>
+    <Heading title="Agency overview" description="Monitor your clients, campaigns and agent activity." action={<Link href="/app/workflows" className="button primary">+ Run workflow</Link>}/>
+    <ResourceState {...stats}/>
+    {stats.data&&<div className="metrics">{cards.map(c=><Link key={c.key} href={c.href} className="metric panel"><span className="metric-symbol" aria-hidden>{c.symbol}</span><span className="metric-label">{c.label}</span><strong>{stats.data![c.key]}</strong><span className="metric-link">View details ↗</span></Link>)}</div>}
+    <div className="overview-grid">
+      <section className="panel"><div className="section-head"><h2>Recent workflows</h2><Link href="/app/workflows">View all</Link></div><ResourceState {...runs}/>{runs.data?.length===0?<Empty>No workflows yet. Start one for a client.</Empty>:runs.data?.map(r=><div className="activity" key={r.id}><div><strong>{r.task}</strong><small>{dateLabel(r.created_at)} · {r.run_mode||'Unknown mode'}</small></div><Status value={r.status}/></div>)}</section>
+      <section className="panel"><h2>Workspace actions</h2><div className="action-links">{[{href:'/app/clients',label:'Add a client',desc:'Create a business profile'},{href:'/app/projects',label:'Manage projects',desc:'Track your campaign delivery'},{href:'/app/approvals',label:'Review deliverables',desc:'Inspect drafts and QA results'},{href:'/app/analytics',label:'Explore analytics',desc:'Review your actual workspace metrics'}].map(a=><Link key={a.href} href={a.href}><span><strong>{a.label}</strong><small>{a.desc}</small></span><span aria-hidden>→</span></Link>)}</div></section>
     </div>
-  )
+  </>
 }
-
+export default function Page(){return <Workspace title="Overview"><Overview/></Workspace>}

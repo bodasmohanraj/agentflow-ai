@@ -1,15 +1,4 @@
-import { useEffect, useState } from 'react'
-
-export default function HomePage() {
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-white text-black">
-      <div className="text-center">
-        <h1 className="text-4xl font-bold mb-4">AgentFlow AI</h1>
-        <p className="text-gray-600 mb-6">Autonomous Digital Agency Platform</p>
-        <a href="/login" className="inline-block px-6 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700">
-          Sign In
-        </a>
-      </div>
-    </div>
-  )
-}
+import Link from 'next/link'
+import Head from 'next/head'
+import {Brand} from '../src/components/Workspace'
+export default function Home(){return <div className="landing"><Head><title>AgentFlow AI — Marketing agency workspace</title></Head><header><Brand/><Link className="button" href="/login">Sign in</Link></header><main><div><h1>Run your marketing agency with AI.</h1><p>Manage clients, guide multi-stage campaign workflows and review deliverables in one workspace.</p><div className="row-actions"><Link className="button primary" href="/register">Create account</Link><Link className="button" href="/login">Open workspace →</Link></div></div><div className="landing-flow"><h2>Campaign workflow</h2>{['Research','Strategy','Content creation','Quality assurance','Human review'].map((s,i)=><div key={s}><span>{i+1}</span><strong>{s}</strong>{i<4&&<small>↓</small>}</div>)}</div></main></div>}
