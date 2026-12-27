@@ -35,6 +35,13 @@ class LLMProvider:
         self.model = settings.FREELLMAPI_MODEL
         self.temperature = settings.FREELLMAPI_TEMPERATURE
         self.max_tokens = settings.FREELLMAPI_MAX_TOKENS
+        self._reported_tokens = 0
+        self._usage_complete = True
+        self._calls = 0
+
+    @property
+    def reported_token_usage(self) -> Optional[int]:
+        return self._reported_tokens if self._calls and self._usage_complete else None
     
     def chat_completion(self, messages: List[Dict[str, Any]], **kwargs) -> Dict[str, Any]:
         """Send a chat completion request to the LLM provider.
@@ -56,7 +63,8 @@ class LLMProvider:
         """Extract token usage from response. Returns None if unavailable."""
         usage = response.get("usage", {})
         if isinstance(usage, dict):
-            return usage.get("total_tokens")
+            value = usage.get("total_tokens")
+            return value if type(value) is int and value >= 0 else None
         return None
     
     def get_cost_estimate(self, token_usage: int, model: Optional[str] = None) -> Optional[float]:
@@ -77,7 +85,9 @@ class FreeLLMAPIProvider(LLMProvider):
         """Send chat completion via FreeLLMAPI OpenAI-compatible endpoint."""
         import httpx
         
+        self._calls += 1
         if not self.base_url or not self.api_key:
+            self._usage_complete = False
             raise LLMProviderError("FreeLLMAPI is not configured")
         endpoint = "/chat/completions" if self.base_url.endswith("/v1") else "/v1/chat/completions"
         url = self.base_url + endpoint
@@ -116,6 +126,10 @@ class FreeLLMAPIProvider(LLMProvider):
 
             # Extract token usage if available
             token_usage = self.get_token_usage(result)
+            if token_usage is None:
+                self._usage_complete = False
+            else:
+                self._reported_tokens += token_usage
             
             return {
                 "content": content,
@@ -127,8 +141,10 @@ class FreeLLMAPIProvider(LLMProvider):
             }
             
         except LLMProviderError:
+            self._usage_complete = False
             raise
         except Exception as exc:
+            self._usage_complete = False
             logger.error("FreeLLMAPI request failed: %s", type(exc).__name__)
             raise LLMProviderError("FreeLLMAPI request failed") from exc
     

@@ -1,5 +1,6 @@
 from typing import Literal
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,8 +18,10 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = ""
 
     SECRET_KEY: str
-    ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
+    ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=60 * 24 * 7, ge=1, le=10080)
+    AUTH_RATE_LIMIT_MAX_ATTEMPTS: int = Field(default=10, ge=1, le=1000)
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
 
     DATABASE_URL: str
 
@@ -28,6 +31,15 @@ class Settings(BaseSettings):
     FREELLMAPI_TEMPERATURE: float = 0.7
     FREELLMAPI_MAX_TOKENS: int = 1000
     WORKFLOW_AI_MODE: Literal["live", "mock"] = "live"
+
+    @model_validator(mode="after")
+    def validate_production_settings(self):
+        if self.ENVIRONMENT.lower() == "production":
+            if len(self.SECRET_KEY) < 32 or self.SECRET_KEY.startswith("your-"):
+                raise ValueError("Production requires a strong, unique SECRET_KEY")
+            if self.WORKFLOW_AI_MODE != "live":
+                raise ValueError("Mock workflows are disabled in production")
+        return self
 
     @property
     def allowed_origins(self) -> list[str]:

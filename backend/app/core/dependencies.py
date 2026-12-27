@@ -27,13 +27,13 @@ def get_current_user(
     )
 
     try:
-        email = decode_access_token(token)
+        email, token_version = decode_access_token(token)
     except JWTError:
         raise credentials_exception
 
     user = db.query(User).filter(User.email == email).first()
 
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or user.token_version != token_version:
         raise credentials_exception
 
     return user

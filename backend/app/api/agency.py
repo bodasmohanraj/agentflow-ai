@@ -1,31 +1,22 @@
-
+"""Agency endpoints with consistent client ownership for records and analytics."""
 import logging
-
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from sqlalchemy import func, desc
+from datetime import timedelta
+from time import perf_counter
 from typing import List
 
-from backend.app.db.session import get_db
-from backend.app.models.models import (
-    Client,
-    Project,
-    AgentExecutionLog,
-    ApprovalRequest,
-    Strategy,
-    User,
-)
-from backend.app.schemas.schemas import (
-    ClientCreate,
-    ClientResponse,
-    WorkflowTrigger,
-    AnalyticsSummary,
-    KPIDashboard,
-    StrategySummary,
-)
-from backend.app.agents.workflow import SupervisorAgent, WorkflowConfigurationError
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import desc, func
+from sqlalchemy.orm import Session
+
 from backend.app.agents.llm_provider import LLMProviderError
+from backend.app.agents.workflow import SupervisorAgent, WorkflowConfigurationError
 from backend.app.core.dependencies import get_current_user
+from backend.app.core.time import utc_now_db
+from backend.app.db.session import get_db
+from backend.app.models.models import AgentExecutionLog, ApprovalRequest, Client, Project, Strategy, User
+from backend.app.schemas.schemas import (
+    AnalyticsSummary, ClientCreate, ClientResponse, KPIDashboard, StrategySummary, WorkflowTrigger,
+)
 
 router = APIRouter(prefix="/agency", tags=["agency"])
 logger = logging.getLogger(__name__)
@@ -37,11 +28,16 @@ def is_admin(user: User) -> bool:
 
 def get_owned_client_query(db: Session, user: User):
     query = db.query(Client)
+    return query if is_admin(user) else query.filter(Client.user_id == user.id)
 
-    if not is_admin(user):
-        query = query.filter(Client.user_id == user.id)
 
-    return query
+def scoped_records(db: Session, model, user: User):
+    query = db.query(model)
+    if is_admin(user):
+        return query
+    # Null ownership on legacy logs/approvals is deliberately excluded.
+    owned_ids = get_owned_client_query(db, user).with_entities(Client.id)
+    return query.filter(model.client_id.in_(owned_ids))
 
 
 @router.post("/clients", response_model=ClientResponse)
@@ -50,15 +46,10 @@ def create_client(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    client = Client(
-        **client_in.dict(),
-        user_id=current_user.id,
-    )
-
+    client = Client(**client_in.model_dump(), user_id=current_user.id)
     db.add(client)
     db.commit()
     db.refresh(client)
-
     return client
 
 
@@ -75,58 +66,16 @@ def get_dashboard_stats(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    owned_clients = get_owned_client_query(db, current_user)
-
-    active_projects = (
-        db.query(Project)
-        .join(Client, Project.client_id == Client.id)
-        .filter(Project.status == "active")
-    )
-
-    completed_projects = (
-        db.query(Project)
-        .join(Client, Project.client_id == Client.id)
-        .filter(Project.status == "completed")
-    )
-
-    pending_approvals = (
-        db.query(ApprovalRequest)
-        .join(Client, ApprovalRequest.client_id == Client.id)
-        .filter(ApprovalRequest.status == "pending")
-    )
-
-    if not is_admin(current_user):
-        active_projects = active_projects.filter(
-            Client.user_id == current_user.id
-        )
-        completed_projects = completed_projects.filter(
-            Client.user_id == current_user.id
-        )
-        pending_approvals = pending_approvals.filter(
-            Client.user_id == current_user.id
-        )
-
-    # Execution logs are not linked to individual clients yet.
-    # Only admins can see system-wide execution counts.
-    if is_admin(current_user):
-        running_agents = db.query(AgentExecutionLog).filter(
-            AgentExecutionLog.status == "running"
-        ).count()
-
-        completed_tasks = db.query(AgentExecutionLog).filter(
-            AgentExecutionLog.status == "completed"
-        ).count()
-    else:
-        running_agents = 0
-        completed_tasks = 0
-
+    projects = scoped_records(db, Project, current_user)
+    logs = scoped_records(db, AgentExecutionLog, current_user)
+    approvals = scoped_records(db, ApprovalRequest, current_user)
     return {
-        "total_clients": owned_clients.count(),
-        "active_projects": active_projects.count(),
-        "completed_projects": completed_projects.count(),
-        "pending_approvals": pending_approvals.count(),
-        "running_agents": running_agents,
-        "completed_tasks": completed_tasks,
+        "total_clients": get_owned_client_query(db, current_user).count(),
+        "active_projects": projects.filter(Project.status == "active").count(),
+        "completed_projects": projects.filter(Project.status == "completed").count(),
+        "pending_approvals": approvals.filter(ApprovalRequest.status == "pending").count(),
+        "running_agents": logs.filter(AgentExecutionLog.status == "running").count(),
+        "completed_tasks": logs.filter(AgentExecutionLog.status == "completed").count(),
     }
 
 
@@ -136,18 +85,13 @@ def run_workflow(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    client = get_owned_client_query(db, current_user).filter(
-        Client.id == payload.client_id
-    ).first()
-
+    client = get_owned_client_query(db, current_user).filter(Client.id == payload.client_id).first()
     if not client:
-        raise HTTPException(
-            status_code=404,
-            detail="Client not found",
-        )
+        raise HTTPException(status_code=404, detail="Client not found")
 
+    client_id, business_name = client.id, client.business_name
     client_info = {
-        "business_name": client.business_name,
+        "business_name": business_name,
         "industry": client.industry,
         "website": client.website,
         "business_description": client.business_description,
@@ -157,41 +101,70 @@ def run_workflow(
         "marketing_goals": client.marketing_goals,
     }
 
-    try:
-        supervisor = SupervisorAgent()
-        res = supervisor.execute_workflow(
-            client_info,
-            payload.service_requested,
-            payload.target_topic or "",
-        )
-    except (LLMProviderError, WorkflowConfigurationError) as exc:
-        logger.error("Workflow unavailable: %s", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="Workflow is temporarily unavailable") from exc
-
+    # Commit a durable running record before the (synchronous) provider calls.
     log = AgentExecutionLog(
+        client_id=client_id,
         agent_name="SupervisorAgent",
         task=f"Service: {payload.service_requested}",
-        status="completed",
-        output=res,
-        execution_time_ms=350.0,
-        token_usage=1250,
-        estimated_cost=0.025,
+        status="running",
     )
-
-    approval = ApprovalRequest(
-        action_type="Publish Deliverables",
-        title=f"Campaign Content Approval for {client.business_name}",
-        payload=res["content_data"],
-        status="pending",
-        client_id=client.id,
-    )
-
     db.add(log)
-    db.add(approval)
+    db.flush()
+    log_id = log.id
     db.commit()
 
+    start = perf_counter()
+    supervisor = None
+    try:
+        supervisor = SupervisorAgent()
+        res = supervisor.execute_workflow(client_info, payload.service_requested, payload.target_topic or "")
+    except Exception as exc:
+        elapsed_ms = (perf_counter() - start) * 1000
+        failed_log = db.get(AgentExecutionLog, log_id)
+        failed_log.status = "failed"
+        failed_log.execution_time_ms = elapsed_ms
+        failed_log.run_mode = supervisor.ai_mode if supervisor else None
+        if supervisor and supervisor.ai_mode == "mock":
+            failed_log.token_usage, failed_log.estimated_cost = 0, 0.0
+        elif supervisor and supervisor.provider:
+            failed_log.token_usage = supervisor.provider.reported_token_usage
+        db.commit()
+        logger.error("Workflow failed: %s", type(exc).__name__)
+        if isinstance(exc, (LLMProviderError, WorkflowConfigurationError)):
+            raise HTTPException(status_code=503, detail="Workflow is temporarily unavailable") from exc
+        raise HTTPException(status_code=500, detail="Workflow execution failed") from exc
+
+    elapsed_ms = (perf_counter() - start) * 1000
+    log = db.get(AgentExecutionLog, log_id)
+    log.status = "completed"
+    log.output = res
+    log.execution_time_ms = elapsed_ms
+    log.token_usage = res.get("token_usage")
+    log.estimated_cost = res.get("estimated_cost")
+    log.run_mode = supervisor.ai_mode
+
+    # Both failed-QA and mock deliverables can be reviewed/rejected, but they
+    # cannot receive publication approval. A human approval still never publishes.
+    qa_passed = (
+        supervisor.ai_mode == "live"
+        and res.get("qa_data", {}).get("approved") is True
+    )
+    approval = ApprovalRequest(
+        action_type="Publish Deliverables" if qa_passed else "Review Draft",
+        title=f"Campaign Content Review for {business_name}",
+        payload=res["content_data"],
+        qa_passed=qa_passed,
+        status="pending",
+        client_id=client_id,
+    )
+    db.add(approval)
+    db.flush()
+    approval_id = approval.id
+    db.commit()
     return {
         "message": "Workflow executed successfully",
+        "execution_id": log_id,
+        "approval_id": approval_id,
         "result": res,
     }
 
@@ -201,15 +174,7 @@ def get_approvals(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = (
-        db.query(ApprovalRequest)
-        .join(Client, ApprovalRequest.client_id == Client.id)
-    )
-
-    if not is_admin(current_user):
-        query = query.filter(Client.user_id == current_user.id)
-
-    return query.all()
+    return scoped_records(db, ApprovalRequest, current_user).all()
 
 
 @router.post("/approvals/{approval_id}/action")
@@ -219,38 +184,26 @@ def action_approval(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = db.query(ApprovalRequest).filter(
-        ApprovalRequest.id == approval_id
-    )
-
-    if not is_admin(current_user):
-        query = query.join(
-            Client,
-            ApprovalRequest.client_id == Client.id,
-        ).filter(Client.user_id == current_user.id)
-
+    query = scoped_records(db, ApprovalRequest, current_user).filter(ApprovalRequest.id == approval_id)
     req = query.first()
-
     if not req:
-        raise HTTPException(
-            status_code=404,
-            detail="Approval request not found",
-        )
+        raise HTTPException(status_code=404, detail="Approval request not found")
+    if action not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="Invalid action")
+    if req.status != "pending":
+        raise HTTPException(status_code=409, detail="Approval request has already been resolved")
+    if action == "approve" and not req.qa_passed:
+        raise HTTPException(status_code=409, detail="Publication approval requires a successful live QA review")
 
-    if action not in ["approve", "reject"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid action",
-        )
-
-    req.status = "approved" if action == "approve" else "rejected"
-
+    new_status = "approved" if action == "approve" else "rejected"
+    transition = query.filter(ApprovalRequest.status == "pending")
+    if action == "approve":
+        transition = transition.filter(ApprovalRequest.qa_passed.is_(True))
+    if transition.update({"status": new_status}, synchronize_session=False) != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Approval request changed; refresh and try again")
     db.commit()
-
-    return {
-        "message": f"Request {req.status}",
-        "approval_id": approval_id,
-    }
+    return {"message": f"Request {new_status}", "approval_id": approval_id}
 
 
 @router.get("/analytics/summary", response_model=AnalyticsSummary)
@@ -258,117 +211,67 @@ def get_analytics_summary(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Get analytics summary scoped to authenticated user."""
-    from datetime import datetime, timedelta
-    
-    # Get user's clients
-    user_clients = db.query(Client).filter(Client.user_id == current_user.id).all()
-    client_ids = [c.id for c in user_clients]
-    
-    # Total clients for this user
-    total_clients = db.query(Client).filter(Client.user_id == current_user.id).count()
-    
-    # Total projects for user's clients
-    total_projects = db.query(Project).filter(Project.client_id.in_(client_ids)).count() if client_ids else 0
-    active_projects = db.query(Project).filter(
-        Project.client_id.in_(client_ids),
-        Project.status == "active"
-    ).count() if client_ids else 0
-    completed_projects = db.query(Project).filter(
-        Project.client_id.in_(client_ids),
-        Project.status == "completed"
-    ).count() if client_ids else 0
-    
-    # Total strategies for user's clients
-    total_strategies = db.query(Strategy).filter(Strategy.client_id.in_(client_ids)).count() if client_ids else 0
-    
-    # Agent executions - count all since AgentExecutionLog has no user_id relationship
-    total_agent_executions = db.query(AgentExecutionLog).count()
-    successful_executions = db.query(AgentExecutionLog).filter(AgentExecutionLog.status == "completed").count()
-    failed_executions = db.query(AgentExecutionLog).filter(AgentExecutionLog.status == "failed").count()
-    
-    # Pending approvals for user's clients
-    pending_approvals = db.query(ApprovalRequest).filter(
-        ApprovalRequest.client_id.in_(client_ids)
-    ).count() if client_ids else 0
-    
+    projects = scoped_records(db, Project, current_user)
+    logs = scoped_records(db, AgentExecutionLog, current_user)
     return {
-        "total_clients": total_clients,
-        "total_projects": total_projects,
-        "active_projects": active_projects,
-        "completed_projects": completed_projects,
-        "total_strategies": total_strategies,
-        "total_agent_executions": total_agent_executions,
-        "successful_executions": successful_executions,
-        "failed_executions": failed_executions,
-        "pending_approvals": pending_approvals
+        "total_clients": get_owned_client_query(db, current_user).count(),
+        "total_projects": projects.count(),
+        "active_projects": projects.filter(Project.status == "active").count(),
+        "completed_projects": projects.filter(Project.status == "completed").count(),
+        "total_strategies": scoped_records(db, Strategy, current_user).count(),
+        "total_agent_executions": logs.count(),
+        "successful_executions": logs.filter(AgentExecutionLog.status == "completed").count(),
+        "failed_executions": logs.filter(AgentExecutionLog.status == "failed").count(),
+        "pending_approvals": scoped_records(db, ApprovalRequest, current_user).filter(
+            ApprovalRequest.status == "pending"
+        ).count(),
     }
+
+
+def growth_percent(current: int, previous: int) -> float | None:
+    # There is no meaningful percentage increase from a zero baseline.
+    if previous == 0:
+        return 0.0 if current == 0 else None
+    return 100.0 * (current - previous) / previous
 
 
 @router.get("/analytics/kpis", response_model=KPIDashboard)
 def get_analytics_kpis(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    days: int = 30,
+    days: int = Query(30, ge=1, le=365),
 ):
-    """Get KPIs with trends over specified time period."""
-    from datetime import datetime, timedelta
-    
-    # Get user's clients
-    user_clients = db.query(Client).filter(Client.user_id == current_user.id).all()
-    client_ids = [c.id for c in user_clients]
-    
-    # Strategy generation rate per period
-    end_date = datetime.utcnow()
-    start_date = end_date - timedelta(days=days)
-    prev_end_date = start_date - timedelta(days=days)
-    prev_start_date = prev_end_date - timedelta(days=days)
-    
-    new_strategies = db.query(Strategy).filter(
-        Strategy.created_at >= start_date
-    ).count() if client_ids else 0
-    
-    prev_new_strategies = db.query(Strategy).filter(
-        Strategy.created_at >= prev_start_date,
-        Strategy.created_at < prev_end_date
-    ).count() if client_ids else 0
-    
-    strategy_growth = ((new_strategies - prev_new_strategies) / max(prev_new_strategies, 1)) * 100
-    
-    # Project status distribution
-    project_status_distribution = db.query(
-        Project.status,
-        func.count(Project.id)
-    ).filter(
-        Project.client_id.in_(client_ids)
-    ).group_by(Project.status).all() if client_ids else []
-    
-    project_dist = {str(row[0]): row[1] for row in project_status_distribution} if project_status_distribution else {}
-    
-    # Top clients by strategy count
-    top_clients = db.query(
-        Client.business_name,
-        func.count(Strategy.id).label("strategy_count")
-    ).join(Strategy, Strategy.client_id == Client.id
-    ).filter(Client.user_id == current_user.id
-    ).group_by(Client.id
-    ).order_by(desc("strategy_count")).limit(5).all() if client_ids else []
-    
-    success_count = db.query(AgentExecutionLog).filter(
-        AgentExecutionLog.status == "completed"
-    ).count() if client_ids else 0
-    
-    failure_count = db.query(AgentExecutionLog).filter(
-        AgentExecutionLog.status == "failed"
-    ).count() if client_ids else 0
-    
+    clients = get_owned_client_query(db, current_user)
+    projects = scoped_records(db, Project, current_user)
+    logs = scoped_records(db, AgentExecutionLog, current_user)
+    end = utc_now_db()
+    start = end - timedelta(days=days)
+    previous_start = start - timedelta(days=days)
+
+    def period_growth(query, timestamp):
+        current = query.filter(timestamp >= start, timestamp < end).count()
+        previous = query.filter(timestamp >= previous_start, timestamp < start).count()
+        return growth_percent(current, previous)
+
+    project_dist = projects.with_entities(Project.status, func.count(Project.id)).group_by(Project.status).all()
+
+    top_clients = (
+        clients.join(Strategy, Strategy.client_id == Client.id)
+        .with_entities(Client.business_name, func.count(Strategy.id).label("strategy_count"))
+        .group_by(Client.id, Client.business_name)
+        .order_by(desc("strategy_count"), Client.id)
+        .limit(5).all()
+    )
+
     return {
-        "client_growth_last_30d": strategy_growth,
-        "agent_execution_trend": strategy_growth,  # placeholder - would need time series data
-        "project_status_distribution": project_dist,
-        "top_clients": [{"name": c.business_name, "strategies": str(c.strategy_count)} for c in top_clients],
-        "success_count": success_count,
-        "failure_count": failure_count
+        # Preserve the historical API field name; period_days describes the actual window.
+        "client_growth_last_30d": period_growth(clients, Client.created_at),
+        "agent_execution_trend": period_growth(logs, AgentExecutionLog.created_at),
+        "period_days": days,
+        "project_status_distribution": {str(name): count for name, count in project_dist},
+        "top_clients": [{"name": row.business_name, "strategies": row.strategy_count} for row in top_clients],
+        "success_count": logs.filter(AgentExecutionLog.status == "completed").count(),
+        "failure_count": logs.filter(AgentExecutionLog.status == "failed").count(),
     }
 
 
@@ -377,22 +280,14 @@ def get_analytics_strategies(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Get user's clients
-    user_clients = db.query(Client).filter(Client.user_id == current_user.id).all()
-    client_ids = [c.id for c in user_clients]
-    
-    strategies = db.query(Strategy).filter(Strategy.client_id.in_(client_ids)).all()
-    
-    result = []
-    for s in strategies:
-        # Find client name
-        client = db.query(Client).filter(Client.id == s.client_id).first()
-        client_name = client.business_name if client else "Unknown"
-        result.append({
-            "id": s.id,
-            "title": s.title,
-            "client_name": client_name,
-            "created_at": s.created_at.isoformat() if s.created_at else None
-        })
-    
-    return result
+    rows = (
+        scoped_records(db, Strategy, current_user)
+        .join(Client, Strategy.client_id == Client.id)
+        .with_entities(Strategy.id, Strategy.title, Client.business_name, Strategy.created_at)
+        .all()
+    )
+    return [
+        {"id": row.id, "title": row.title, "client_name": row.business_name,
+         "created_at": row.created_at.isoformat() if row.created_at else None}
+        for row in rows
+    ]

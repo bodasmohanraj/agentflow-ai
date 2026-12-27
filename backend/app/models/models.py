@@ -1,7 +1,7 @@
 import enum
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Float, Boolean, JSON
+from sqlalchemy import false, Column, Integer, String, Text, DateTime, ForeignKey, Float, Boolean, JSON
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from backend.app.core.time import utc_now_db
 from backend.app.db.session import Base
 
 class UserRole(str, enum.Enum):
@@ -17,7 +17,8 @@ class User(Base):
     full_name = Column(String, nullable=True)
     role = Column(String, default=UserRole.CLIENT.value)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime, default=utc_now_db)
 
 class Client(Base):
     __tablename__ = "clients"
@@ -33,7 +34,7 @@ class Client(Base):
     marketing_goals = Column(Text, nullable=True)
     social_media_links = Column(JSON, nullable=True)
     user_id = Column(Integer, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now_db)
     strategies = relationship("Strategy", order_by="Strategy.id", back_populates="client")
 
 class Project(Base):
@@ -44,7 +45,7 @@ class Project(Base):
     description = Column(Text, nullable=True)
     status = Column(String, default="active")
     client_id = Column(Integer, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now_db)
 
 class AgentExecutionLog(Base):
     __tablename__ = "agent_execution_logs"
@@ -55,9 +56,11 @@ class AgentExecutionLog(Base):
     status = Column(String, nullable=False)
     output = Column(JSON, nullable=True)
     execution_time_ms = Column(Float, nullable=True)
-    token_usage = Column(Integer, default=0)
-    estimated_cost = Column(Float, default=0.0)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    token_usage = Column(Integer, nullable=True)
+    estimated_cost = Column(Float, nullable=True)
+    client_id = Column(Integer, ForeignKey("clients.id", name="fk_agent_execution_logs_client_id"), nullable=True, index=True)
+    run_mode = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utc_now_db)
 
 class ApprovalRequest(Base):
     __tablename__ = "approval_requests"
@@ -66,9 +69,10 @@ class ApprovalRequest(Base):
     action_type = Column(String, nullable=False)
     title = Column(String, nullable=False)
     payload = Column(JSON, nullable=False)
+    qa_passed = Column(Boolean, nullable=False, default=False, server_default=false())
     status = Column(String, default="pending")
     client_id = Column(Integer, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now_db)
 
 class Strategy(Base):
     __tablename__ = "strategies"
@@ -87,7 +91,7 @@ class Strategy(Base):
     kpis_and_metrics = Column(JSON, nullable=True)
     thirty_day_action_plan = Column(Text, nullable=True)
     client_id = Column(Integer, ForeignKey("clients.id"), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now_db)
 
     # Relationship
     client = relationship("Client", back_populates="strategies")

@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from email_validator import EmailNotValidError, validate_email
+from backend.app.core.config import settings
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
@@ -8,7 +10,24 @@ class UserBase(BaseModel):
     role: Optional[str] = "client"
 
 class UserCreate(UserBase):
-    password: str
+    password: SecretStr = Field(min_length=12, max_length=256)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        try:
+            return validate_email(
+                value.strip(),
+                check_deliverability=False,
+                test_environment=settings.ENVIRONMENT.lower() != "production",
+            ).normalized.lower()
+        except EmailNotValidError as exc:
+            raise ValueError("Invalid email address") from exc
+
+
+class ChangePassword(BaseModel):
+    current_password: SecretStr = Field(min_length=1, max_length=1024)
+    new_password: SecretStr = Field(min_length=12, max_length=256)
 
 class UserResponse(BaseModel):
     id: int
@@ -18,8 +37,7 @@ class UserResponse(BaseModel):
     is_active: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class Token(BaseModel):
     access_token: str
@@ -44,13 +62,12 @@ class ClientResponse(ClientBase):
     user_id: Optional[int] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class WorkflowTrigger(BaseModel):
     client_id: int
-    service_requested: str
-    target_topic: Optional[str] = ""
+    service_requested: str = Field(min_length=1, max_length=256)
+    target_topic: Optional[str] = Field(default="", max_length=2000)
 
 
 class AnalyticsSummary(BaseModel):
@@ -66,8 +83,9 @@ class AnalyticsSummary(BaseModel):
 
 
 class KPIDashboard(BaseModel):
-    client_growth_last_30d: float
-    agent_execution_trend: float
+    client_growth_last_30d: Optional[float]
+    agent_execution_trend: Optional[float]
+    period_days: int
     project_status_distribution: Dict[str, int]
     top_clients: List[Dict[str, Any]]
     success_count: int

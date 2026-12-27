@@ -74,11 +74,11 @@ class ResearchAgent:
                 client_info,
                 {"industry_trends": "string_list", "competitor_analysis": "string", "target_audience_summary": "string"},
             )
-        industry = client_info.get("industry", "General Industry")
-        competitors = client_info.get("competitors", "Main Competitors")
+        industry = client_info.get("industry") or "General Industry"
+        competitors = client_info.get("competitors") or "not supplied"
         return {
-            "industry_trends": [f"Increasing digital automation in {industry}", "High demand for video content"],
-            "competitor_analysis": f"Analyzed top competitors including {competitors}.",
+            "industry_trends": [f"Mock example for {industry}; trends not verified"],
+            "competitor_analysis": f"Mock example only; supplied competitors: {competitors}. No research performed.",
             "target_audience_summary": client_info.get("target_audience", "General audience"),
             "status": "completed"
         }
@@ -143,7 +143,7 @@ class QAAgent:
             "fact_check": "Not run in development mock mode",
             "approved": False,
             "notes": "QA was not performed in development mock mode.",
-            "status": "completed"
+            "status": "not_run"
         }
 
 class SupervisorAgent:
@@ -151,7 +151,8 @@ class SupervisorAgent:
         self.ai_mode = ai_mode or settings.WORKFLOW_AI_MODE
         if self.ai_mode == "mock" and settings.ENVIRONMENT.lower() == "production":
             raise WorkflowConfigurationError("Mock workflow mode is disabled in production")
-        provider = FreeLLMAPIProvider() if self.ai_mode == "live" else None
+        self.provider = FreeLLMAPIProvider() if self.ai_mode == "live" else None
+        provider = self.provider
         self.research_agent = ResearchAgent(provider)
         self.strategy_agent = StrategyAgent(provider)
         self.content_agent = ContentAgent(provider)
@@ -180,7 +181,7 @@ class SupervisorAgent:
         # Step 4: Quality Assurance
         logs.append("Assigning task to Quality Assurance Agent...")
         qa_res = self.qa_agent.run(content_res)
-        logs.append("QA Agent completed task.")
+        logs.append("QA not performed (mock mode)." if self.ai_mode == "mock" else "QA Agent completed review.")
         
         logs.append("Workflow completed. Preparing approval item.")
 
@@ -192,6 +193,10 @@ class SupervisorAgent:
             "content_data": content_res,
             "qa_data": qa_res,
             "approval_required": True,
+            "qa_passed": self.ai_mode == "live" and qa_res.get("approved") is True,
+            "run_mode": self.ai_mode,
+            "token_usage": 0 if self.ai_mode == "mock" else self.provider.reported_token_usage,
+            "estimated_cost": 0.0 if self.ai_mode == "mock" else None,
             "status": "completed",
             "logs": logs
         }

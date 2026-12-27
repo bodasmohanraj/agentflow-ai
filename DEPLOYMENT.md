@@ -34,9 +34,7 @@ alembic -c alembic.ini upgrade head
 ```
 
 Run the migration command as a release/pre-deploy step or once against the
-configured database before sending application traffic. The initial migration
-creates tables missing from the current SQLAlchemy metadata and leaves existing
-tables and rows intact. It records the baseline in `alembic_version`; its
+configured database before sending application traffic. The initial migration creates missing tables without replacing existing data. Phase 1 adds execution ownership, QA evidence, run mode and token-version fields; legacy records are retained. See [Phase 1 migration notes](docs/PHASE1_SECURITY.md). It records the baseline in `alembic_version`; its
 downgrade is intentionally a no-op because a baseline may adopt tables that
 existed before Alembic. Back up a managed database using its provider's backup
 facility before applying schema changes.
@@ -79,7 +77,9 @@ Set these in Render's service environment. Do not commit actual values.
 | `PROJECT_NAME` | Optional | API title. |
 | `API_V1_STR` | Optional | API prefix; defaults to `/api/v1`. |
 | `ALGORITHM` | Optional | JWT algorithm; defaults to `HS256`. |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | Optional | JWT lifetime in minutes; defaults to seven days. |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Optional | JWT lifetime in minutes (1–10080); defaults to seven days. |
+| `AUTH_RATE_LIMIT_MAX_ATTEMPTS` | Optional | Maximum auth attempts per IP per endpoint per window (default 10). |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | Optional | Process-local auth limiter window (default 60 seconds). |
 
 In development, when `CORS_ORIGINS` is empty, localhost origins on ports 3000
 and 3001 are allowed. In production, no origins are implicitly allowed; set
@@ -125,3 +125,7 @@ responses return HTTP 503; the production path does not fall back to mock
 results. In development, set `WORKFLOW_AI_MODE=mock` to opt into the existing
 deterministic agents. Live AI use still requires valid provider credentials
 and has not been verified against the external service.
+
+## Phase 1 release check
+
+Run `python -m pytest -q` after installing `backend/requirements-dev.txt` on staging. Confirm the additive database migration and re-authenticate existing sessions. The process-local authentication limiter is not a substitute for distributed production abuse controls. See [Phase 1 security notes](docs/PHASE1_SECURITY.md) for remaining limitations.
