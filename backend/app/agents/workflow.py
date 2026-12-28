@@ -4,7 +4,7 @@ import re
 from time import perf_counter
 from typing import Any
 
-from backend.app.agents.draft_review import review_draft
+from backend.app.agents.draft_review import review_draft, similar_copy
 from backend.app.agents.llm_provider import LLMProvider, LLMProviderError
 from backend.app.core.config import settings
 
@@ -128,9 +128,34 @@ class StrategyAgent:
         }
 
 
+CHANNEL_TASKS = {
+    "instagram_post": "Write a concise Instagram caption. Use a vivid opening and one simple invitation. "
+                      "Only use relevant, factual hashtags.",
+    "linkedin_post": "Write an 80–150 word LinkedIn post. Aim for three paragraphs of 35 words each. "
+                     "Start with a professional insight, give a practical example and close with a question.",
+    "blog_article": "Write a 150–250 word blog article. Aim for a title and four paragraphs of 45 words each. "
+                    "Give the reader a useful step-by-step guide with a specific example and a conclusion. "
+                    "Avoid hashtags and caption-style copy.",
+}
+
+
 class ContentAgent:
     def __init__(self, provider: LLMProvider | None = None):
         self.provider = provider
+
+    def write_channel(self, channel, profile, strategy, service, topic, prior, feedback, other_copy):
+        task = (
+            CHANNEL_TASKS[channel] + " Anchor the text in the requested campaign topic and brand voice. "
+            "Use only supplied facts. Avoid discounts, pricing, health, organic, personalization and "
+            "sustainability claims unless copied as a separate verbatim confirmed line. Do not repeat "
+            "other channels. Strategy is a suggestion. Return the complete text."
+        )
+        context = {"client_info": profile, "strategy": strategy, "service": service,
+                   "topic": topic, "other_openings": [text[:160] for text in other_copy]}
+        if prior:
+            task += " Rewrite the previous draft. Correct all applicable review findings and check the length."
+            context.update(previous_draft=prior, feedback=feedback)
+        return _live_json(self.provider, task, context, {channel: "string"})
 
     def run(self, client_info: dict[str, Any], strategy_data: dict[str, Any], topic: str,
             service_requested: str = "") -> dict[str, Any]:
@@ -208,11 +233,16 @@ class SupervisorAgent:
         self.qa_agent = QAAgent(self.provider)
         self.stages: list[dict[str, Any]] = []
         self.logs: list[str] = []
+        self.drafts: list[dict[str, Any]] = []
+        self.progress = None
+        self.round = 0
 
     def _stage(self, name, action, *args):
         self.logs.append(f"Starting {name} stage.")
         started = perf_counter()
-        record = {"stage": name, "status": "failed", "duration_ms": None}
+        if self.progress:
+            self.progress(name, self.round, self.trace())
+        record = {"stage": name, "status": "failed", "duration_ms": None, "round": self.round}
         self.stages.append(record)
         if self.provider:
             self.provider.stage = name
@@ -229,17 +259,23 @@ class SupervisorAgent:
             record["duration_ms"] = round((perf_counter() - started) * 1000, 2)
 
     def trace(self) -> dict[str, Any]:
-        return {"stages": self.stages, "logs": self.logs,
+        return {"stages": self.stages, "logs": self.logs, "draft_history": self.drafts,
                 "provider_usage": self.provider.metadata() if self.provider else None}
 
     def execute_workflow(self, client_info: dict[str, Any], service_requested: str,
-                         target_topic: str = "") -> dict[str, Any]:
+                         target_topic: str = "", *, channel_drafts: bool = False,
+                         max_revisions: int = 0, progress=None) -> dict[str, Any]:
+        self.progress = progress
         self.logs.append("Live provider workflow" if self.provider else "Explicit deterministic development mock")
         research = self._stage("research", self.research_agent.run, client_info, service_requested, target_topic)
         strategy = self._stage("strategy", self.strategy_agent.run, client_info, research, service_requested, target_topic)
-        content = self._stage("content", self.content_agent.run, client_info, strategy, target_topic, service_requested)
-        qa = self._stage("quality_assurance", self.qa_agent.run, content, client_info, research, strategy,
-                         service_requested, target_topic)
+        if self.provider and channel_drafts:
+            content, qa = self._draft_channels(client_info, research, strategy, service_requested,
+                                               target_topic, max_revisions)
+        else:
+            content = self._stage("content", self.content_agent.run, client_info, strategy, target_topic, service_requested)
+            qa = self._stage("quality_assurance", self.qa_agent.run, content, client_info, research, strategy,
+                             service_requested, target_topic)
         self.logs.append("Workflow completed; preparing human review.")
         return {
             "client_info": client_info,
@@ -257,3 +293,34 @@ class SupervisorAgent:
             "status": "completed",
             **self.trace(),
         }
+
+    def _draft_channels(self, profile, research, strategy, service, topic, max_revisions):
+        """Bounded editorial revisions. Transport failures never trigger rewrites."""
+        budget = max(0, min(max_revisions, settings.WORKFLOW_MAX_REVISIONS))
+        previous, feedback = {}, []
+        for attempt in range(1, budget + 2):
+            self.round = attempt
+            content = {}
+            for key in CHANNEL_TASKS:
+                response = self._stage("write_" + key, self.content_agent.write_channel,
+                                       key, profile, strategy, service, topic, previous.get(key),
+                                       feedback, list(content.values()))
+                content[key] = response[key]
+            content.update(brand_voice_used=profile.get("brand_voice") or "Professional", status="completed")
+            qa = self._stage("quality_assurance", self.qa_agent.run, content, profile,
+                             research, strategy, service, topic)
+            if any(all(similar_copy(old["content_data"][k], content[k]) for k in CHANNEL_TASKS)
+                   for old in self.drafts):
+                qa["approved"] = False
+                qa["revision_reasons"].append("The rewrite repeats a rejected draft. Change the brief and try again.")
+                qa["notes"] = "Earlier rejected copy repeated. Automatic revision stopped."
+                break
+            if qa["approved"] or attempt > budget:
+                break
+            feedback = list(qa["revision_reasons"])
+            if not qa["model_review"]["approved"]:
+                feedback.append(qa["model_review"]["notes"][:1200])
+            self.drafts.append({"round": attempt, "content_data": content, "qa_data": qa})
+            self.logs.append(f"Draft {attempt} rejected. Revising with review feedback.")
+            previous = content
+        return content, qa

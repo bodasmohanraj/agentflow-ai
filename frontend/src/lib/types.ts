@@ -8,4 +8,4 @@ export type Stats = {total_clients:number;active_projects:number;completed_proje
 export type Analytics = {total_clients:number;total_projects:number;active_projects:number;completed_projects:number;total_strategies:number;total_agent_executions:number;successful_executions:number;failed_executions:number;pending_approvals:number}
 export type KPIs = {client_growth_last_30d:number|null;agent_execution_trend:number|null;period_days:number;project_status_distribution:Record<string,number>;top_clients:{name:string;strategies:number}[];success_count:number;failure_count:number}
 export type ProviderProfile = {provider:string;model:string;local:boolean;pricing_configured:boolean;max_output_tokens:number}
-export type WorkflowConfig = {mode:'live'|'mock';configured?:boolean;primary?:ProviderProfile;fallback?:ProviderProfile|null;connection_verified?:boolean;external_data_transfer?:boolean;message?:string}
+export type WorkflowConfig = {mode:'live'|'mock';writing_model?:string;max_revisions?:number;configured?:boolean;primary?:ProviderProfile;fallback?:ProviderProfile|null;connection_verified?:boolean;external_data_transfer?:boolean;message?:string}

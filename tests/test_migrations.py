@@ -22,8 +22,8 @@ def test_fresh_database(tmp_path):
     with sqlite3.connect(path) as db:
         names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"users", "clients", "projects", "strategies", "agent_execution_logs",
-                "approval_requests", "alembic_version"} <= names
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "20261227_0002"
+                "approval_requests", "alembic_version", "workflow_jobs"} <= names
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "20261228_0003"
     migrate(path)
 
 
@@ -57,5 +57,5 @@ def test_old_database_rows_are_preserved(tmp_path):
         assert db.execute("SELECT business_name FROM clients").fetchone() == ("Existing client",)
         assert db.execute("SELECT client_id,run_mode,token_usage FROM agent_execution_logs").fetchone() == (None,None,1250)
         assert db.execute("SELECT status,qa_passed FROM approval_requests").fetchone() == ("pending",0)
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "20261227_0002"
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "20261228_0003"
     migrate(path)

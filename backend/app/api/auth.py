@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
+from backend.app.core.config import settings
 from backend.app.models.models import User
 from backend.app.schemas.schemas import ChangePassword, UserCreate, UserResponse, Token
 from backend.app.core.dependencies import get_current_user
@@ -44,6 +45,10 @@ def register(
     db: Session = Depends(get_db),
 ):
     limit_auth(request, "register")
+    if settings.REGISTRATION_ENABLED is False or (
+        settings.REGISTRATION_ENABLED is None and settings.ENVIRONMENT.lower() == "production"
+    ):
+        raise HTTPException(403, "Registration is closed. Contact the workspace owner.")
     if db.query(User).filter(func.lower(User.email) == user_in.email).first():
         raise HTTPException(status_code=400, detail="Email already registered")
 

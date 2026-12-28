@@ -1,5 +1,12 @@
 # AgentFlow AI deployment
 
+See [the Phase 4 and 5 release guide](docs/PHASE45.md) for the current Render, Vercel and Neon deployment, local Mac setup, AI settings, migrations and rollback.
+
+## Historical configuration before Phase 4
+
+The following notes describe the earlier synchronous release and are retained for recovery only.
+
+
 This project deploys the existing Next.js frontend to Vercel and the FastAPI
 backend to Render. PostgreSQL is supplied separately as a managed database.
 This guide prepares the application; it does not create or deploy external

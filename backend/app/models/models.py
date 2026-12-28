@@ -95,3 +95,16 @@ class Strategy(Base):
 
     # Relationship
     client = relationship("Client", back_populates="strategies")
+
+
+class WorkflowJob(Base):
+    """Durable inputs, ownership and deduplication. Public state lives on the log."""
+    __tablename__ = "workflow_jobs"
+
+    run_id = Column(Integer, ForeignKey("agent_execution_logs.id"), primary_key=True)
+    requester_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    request_key = Column(String(100), unique=True, nullable=False)
+    request_hash = Column(String(64), nullable=False)
+    routing_hash = Column(String(64), nullable=False)
+    inputs = Column(JSON, nullable=True)
+    touched_at = Column(DateTime, nullable=False, default=utc_now_db, index=True)

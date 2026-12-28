@@ -3,7 +3,7 @@
 No provider keys, URLs, raw responses, or prompt bodies are returned via metadata.
 Provider names are selected by the operator, never by API clients.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
 import json
 import logging
@@ -104,13 +104,26 @@ def provider_config(name: str) -> ProviderConfig:
                           settings.LLM_TIMEOUT_SECONDS, local, *rates)
 
 
+def writing_config(config: ProviderConfig) -> ProviderConfig:
+    if config.name != "ollama" or not settings.OLLAMA_WRITING_MODEL.strip():
+        return config
+    model = settings.OLLAMA_WRITING_MODEL.strip()
+    if (len(model) > 256 or any(c.isspace() for c in model)
+            or model.lower().endswith(("-cloud", ":cloud"))):
+        raise LLMProviderError("Invalid local writing model", code="configuration")
+    return replace(config, model=model)
+
+
 def configured_chain() -> list[ProviderConfig]:
     names = [settings.LLM_PROVIDER]
     if settings.LLM_FALLBACK_PROVIDER != "none":
         if settings.LLM_FALLBACK_PROVIDER == names[0]:
             raise LLMProviderError("Fallback must differ from the primary provider", code="configuration")
         names.append(settings.LLM_FALLBACK_PROVIDER)
-    return [provider_config(name) for name in names]
+    chain = [provider_config(name) for name in names]
+    for config in chain:
+        writing_config(config)
+    return chain
 
 
 def workflow_provider_status() -> dict[str, Any]:
@@ -122,6 +135,8 @@ def workflow_provider_status() -> dict[str, Any]:
         return {"mode": "live", "configured": False, "message": str(exc)}
     return {"mode": "live", "configured": True, "primary": chain[0].public(),
             "fallback": chain[1].public() if len(chain) > 1 else None,
+            "writing_model": writing_config(chain[0]).model,
+            "max_revisions": settings.WORKFLOW_MAX_REVISIONS,
             "connection_verified": False, "external_data_transfer": any(not item.local for item in chain)}
 
 
@@ -207,6 +222,8 @@ class LLMProvider:
             raise LLMProviderError("Workflow context exceeds the configured limit", code="context_too_large")
         while True:
             config = self.chain[self.active]
+            if self.stage.startswith("write_"):
+                config = writing_config(config)
             try:
                 return self._request(config, messages, **kwargs)
             except LLMProviderError as exc:

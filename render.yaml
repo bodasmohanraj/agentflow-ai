@@ -1,28 +1,31 @@
 services:
   - type: web
-    name: agentflow-api
+    name: agentflow-ai-api
     runtime: python
-    buildCommand: pip install -r backend/requirements.txt
-    startCommand: uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
+    region: ohio
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: python -m pip install -r backend/requirements-production.txt
+    startCommand: python -m uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT --workers 1 --no-access-log
     healthCheckPath: /health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.16"
       - key: ENVIRONMENT
         value: production
-      - key: WORKFLOW_AI_MODE
-        value: live
       - key: SECRET_KEY
-        sync: false
+        generateValue: true
       - key: DATABASE_URL
         sync: false
       - key: CORS_ORIGINS
         sync: false
-      - key: FREELLMAPI_BASE_URL
-        sync: false
-      - key: FREELLMAPI_API_KEY
-        sync: false
-      - key: FREELLMAPI_MODEL
-        sync: false
-      - key: FREELLMAPI_TEMPERATURE
-        sync: false
-      - key: FREELLMAPI_MAX_TOKENS
-        sync: false
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "60"
+      - key: WORKFLOW_AI_MODE
+        value: live
+      - key: WORKFLOW_AI_ENABLED
+        value: "false"
+      - key: REGISTRATION_ENABLED
+        value: "false"
+      - key: LLM_FALLBACK_PROVIDER
+        value: none

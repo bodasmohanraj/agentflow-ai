@@ -235,3 +235,8 @@ class ApprovalResponse(BaseModel):
     qa_passed: bool
     status: Optional[str]
     created_at: Optional[datetime]
+
+
+class QueuedCampaign(WorkflowTrigger):
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
+    max_revisions: int = Field(default=0, ge=0, le=3, strict=True)

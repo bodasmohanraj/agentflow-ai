@@ -1,4 +1,5 @@
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -44,6 +45,13 @@ class Settings(BaseSettings):
     WORKFLOW_LIVE_GLOBAL_LIMIT_PER_MINUTE: int = Field(default=8, ge=1, le=120)
 
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434/v1"
+    WORKFLOW_MAX_REVISIONS: int = Field(default=2, ge=0, le=3)
+    WORKFLOW_QUEUE_LIMIT: int = Field(default=3, ge=1, le=20)
+    WORKFLOW_WORKER_ENABLED: bool = True
+    WORKFLOW_AI_ENABLED: bool = True
+    # Optional local-only writing model. Never changes the configured provider.
+    OLLAMA_WRITING_MODEL: str = ""
+    REGISTRATION_ENABLED: bool | None = None
     OLLAMA_MODEL: str = "qwen2.5-coder:3b"
     GROQ_API_KEY: str = Field(default="", repr=False)
     GROQ_MODEL: str = ""
@@ -67,6 +75,18 @@ class Settings(BaseSettings):
                 raise ValueError("Production requires a strong, unique SECRET_KEY")
             if self.WORKFLOW_AI_MODE != "live":
                 raise ValueError("Mock workflows are disabled in production")
+            if not self.DATABASE_URL.startswith(("postgresql://", "postgres://")):
+                raise ValueError("Production requires PostgreSQL")
+            origins = self.allowed_origins
+            if not origins:
+                raise ValueError("Production requires an explicit frontend origin")
+            for origin in origins:
+                parsed = urlsplit(origin)
+                if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                        or parsed.path or parsed.query or parsed.fragment or "*" in origin):
+                    raise ValueError("Use exact HTTPS origins in production")
+            if self.WORKFLOW_AI_ENABLED and not self.WORKFLOW_WORKER_ENABLED:
+                raise ValueError("Production AI requires the background worker")
         return self
 
     @property

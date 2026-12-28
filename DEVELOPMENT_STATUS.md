@@ -15,7 +15,7 @@
 - Mock or failed-QA drafts can be reviewed and rejected but cannot receive publication approval.
 - SQLite migration/authentication/tenant/workflow regression tests and a GitHub Actions test workflow.
 
-## Remaining work
+## Remaining work as of Phase 1
 - Test against managed PostgreSQL and a real AI provider; validate backups and migrations on a staging deployment.
 - Production authentication still needs a distributed rate limiter, account recovery, email verification, and operational security review.
 - Durable asynchronous job execution and recovery of abandoned running jobs.
@@ -39,3 +39,9 @@ See [Phase 1 guide](docs/PHASE1_SECURITY.md) for migration and test commands.
 - Model QA uses original client/campaign context. No independent market research/fact-checking or automated publication.
 - Single-process live concurrency/rate guards. Mock remains available for safe local verification.
 - No new database migration. See [Phase 3 live AI](docs/PHASE3_LIVE_AI.md) for setup, usage and limitations.
+
+## Phases 4 and 5
+
+- Durable campaign jobs with per-stage progress, cancellation, duplicate submission protection, bounded channel rewrites and a single human review.
+- Migration 20261228_0003, production settings, worker and schema readiness, PostgreSQL CI smoke test and local setup helper.
+- Public deployment starts with registration and hosted generation disabled. See [operations and rollout](docs/PHASE45.md).
